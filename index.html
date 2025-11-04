@@ -1,0 +1,172 @@
+<!doctype html>
+<html lang="it">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Inventory Scanner - Coupon</title>
+  <script src="https://unpkg.com/html5-qrcode@2.3.8/minified/html5-qrcode.min.js"></script>
+  <style>
+    :root{--bg:#000;--accent:#ff7a00;--btn:#ff7a00;--text:#fff}
+    body{font-family:system-ui,Segoe UI,Roboto,-apple-system,Arial;margin:0;background:var(--bg);color:var(--text);}
+    header{background:var(--accent);color:black;padding:1rem;border-bottom:4px solid rgba(255,255,255,0.1)}
+    .container{max-width:900px;margin:1rem auto;padding:1rem}
+    label{display:block;margin:0.5rem 0 0.2rem}
+    input[type=text]{width:100%;padding:0.6rem;border-radius:8px;border:1px solid #ff7a00;font-size:1rem;background:#111;color:var(--text)}
+    .controls{display:flex;gap:0.5rem;flex-wrap:wrap;margin-top:0.6rem}
+    button{background:var(--btn);color:#000;padding:0.6rem 0.9rem;border-radius:10px;border:0;font-weight:700;cursor:pointer}
+    button.secondary{background:#222;color:#ff7a00;border:1px solid #ff7a00}
+    #qr-reader{width:100%;max-width:640px;margin:0.6rem 0}
+    table{width:100%;border-collapse:collapse;margin-top:1rem;background:#111;color:var(--text);border-radius:10px;overflow:hidden}
+    th,td{padding:0.6rem;border-bottom:1px solid #333;text-align:left}
+    th{background:#222;color:#ff7a00}
+    .small{font-size:0.9rem;color:#ccc}
+    .row-actions{display:flex;gap:0.4rem}
+  </style>
+</head>
+<body>
+  <header>
+    <div class="container">
+      <h1>Inventory Scanner — Coupon</h1>
+      <div class="small">Inserisci il numero del coupon poi scansiona il QR della posizione (fila e colonna)</div>
+    </div>
+  </header>
+
+  <main class="container">
+    <label for="coupon">Numero coupon (manuale)</label>
+    <input id="coupon" type="text" placeholder="es: 495994" inputmode="numeric" />
+
+    <div class="controls">
+      <button id="start-scan">Avvia scansione QR</button>
+      <button id="stop-scan" class="secondary">Ferma scansione</button>
+      <button id="add-entry" class="secondary">Aggiungi manualmente</button>
+      <button id="export-csv">Esporta CSV</button>
+      <button id="share-file">Condividi</button>
+      <button id="clear-all" class="secondary">Cancella tutti</button>
+    </div>
+
+    <div id="qr-reader"></div>
+    <div class="status small" id="status">Stato: inattivo</div>
+
+    <table id="log-table">
+      <thead>
+        <tr><th>Coupon</th><th>Fila</th><th>Colonna</th><th></th></tr>
+      </thead>
+      <tbody></tbody>
+    </table>
+  </main>
+
+  <script>
+    const qrRegionId = "qr-reader";
+    let html5QrcodeScanner = null;
+    const entries = loadEntries();
+
+    function parsePositionFromQr(text){
+      const t = text.trim();
+      // cerca pattern tipo "Posizione (fila_colonna): 00338" e "Ripiano: 01"
+      const filaMatch = t.match(/Posizione[^0-9]*(\d{3,5})/i);
+      const colMatch = t.match(/Ripiano[^0-9]*(\d{1,3})/i);
+      if(filaMatch && colMatch){
+        return { fila: filaMatch[1].padStart(5,'0'), colonna: colMatch[1].padStart(3,'0') };
+      }
+      // se non trova, prova a prendere solo numeri (es. 0033801)
+      const digits = t.replace(/\D/g,'');
+      if(digits.length>=6){
+        const fila = digits.slice(0,5);
+        const col = digits.slice(-2);
+        return { fila, colonna: col };
+      }
+      return null;
+    }
+
+    const tbody = document.querySelector('#log-table tbody');
+    function refreshTable(){
+      tbody.innerHTML = '';
+      entries.forEach((e, i) =>{
+        const tr = document.createElement('tr');
+        tr.innerHTML = `<td>${e.coupon}</td><td>${e.fila}</td><td>${e.colonna}</td><td class="row-actions"><button data-i="${i}" class="secondary">Elimina</button></td>`;
+        tbody.appendChild(tr);
+      });
+      tbody.querySelectorAll('button').forEach(b=>b.addEventListener('click', ()=>{
+        const i = +b.dataset.i;
+        entries.splice(i,1);
+        saveEntries();
+        refreshTable();
+      }));
+    }
+
+    function saveEntries(){ localStorage.setItem('inventory_entries_v2', JSON.stringify(entries)); }
+    function loadEntries(){ try{ const s = localStorage.getItem('inventory_entries_v2'); return s? JSON.parse(s): []; }catch(e){return []} }
+
+    function addEntry(coupon, fila, colonna){
+      if(!coupon) coupon = document.getElementById('coupon').value.trim();
+      if(!coupon){ alert('Inserisci il numero del coupon prima.'); return; }
+      const entry = { coupon, fila: fila||'', colonna: colonna||'' };
+      const idx = entries.findIndex(e=>e.coupon===entry.coupon && e.fila===entry.fila && e.colonna===entry.colonna);
+      if(idx !== -1){ entries.splice(idx,1); } else entries.push(entry);
+      saveEntries(); refreshTable();
+    }
+
+    function exportCsv(){
+      if(entries.length === 0){ alert('Nessuna voce da esportare.'); return; }
+      const header = ['Coupon','Fila','Colonna'];
+      const rows = entries.map(e=>[e.coupon,e.fila,e.colonna]);
+      const csv = [header, ...rows].map(r=>r.map(c=>`"${String(c).replace(/"/g,'""')}"`).join(',')).join('\n');
+      const blob = new Blob([csv], {type: 'text/csv;charset=utf-8;'});
+      const filename = `inventario_${new Date().toISOString().slice(0,19).replace(/[:T]/g,'-')}.csv`;
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a'); a.href = url; a.download = filename; document.body.appendChild(a); a.click(); a.remove(); URL.revokeObjectURL(url);
+    }
+
+    async function shareFile(){
+      if(!navigator.canShare){ alert('Condivisione non supportata.'); return; }
+      if(entries.length === 0){ alert('Nessuna voce da condividere.'); return; }
+      const header = ['Coupon','Fila','Colonna'];
+      const rows = entries.map(e=>[e.coupon,e.fila,e.colonna]);
+      const csv = [header, ...rows].map(r=>r.map(c=>`"${String(c).replace(/"/g,'""')}"`).join(',')).join('\n');
+      const blob = new Blob([csv], {type: 'text/csv'});
+      const file = new File([blob], `inventario_${new Date().toISOString().slice(0,19).replace(/[:T]/g,'-')}.csv`, {type:'text/csv'});
+      try{ await navigator.share({ files:[file], title:'Inventario', text:'File inventario' }); }
+      catch(e){ console.warn(e); alert('Condivisione annullata.'); }
+    }
+
+    document.getElementById('start-scan').addEventListener('click', ()=>{
+      if(html5QrcodeScanner) return;
+      const qrCodeSuccessCallback = (decodedText) => {
+        document.getElementById('status').textContent = 'Letto: ' + decodedText;
+        const pos = parsePositionFromQr(decodedText);
+        if(pos){ addEntry(document.getElementById('coupon').value.trim(), pos.fila, pos.colonna); }
+        else alert('QR non riconosciuto: '+decodedText);
+      };
+      const config = { fps:10, qrbox:{width:250,height:250} };
+      html5QrcodeScanner = new Html5Qrcode(qrRegionId);
+      Html5Qrcode.getCameras().then(cameras=>{
+        if(cameras && cameras.length){
+          html5QrcodeScanner.start(cameras[0].id, config, qrCodeSuccessCallback).then(()=>{
+            document.getElementById('status').textContent='Scansione attiva';
+          }).catch(err=>{ alert('Errore: '+err); html5QrcodeScanner=null; });
+        }
+      });
+    });
+
+    document.getElementById('stop-scan').addEventListener('click', ()=>{
+      if(!html5QrcodeScanner) return;
+      html5QrcodeScanner.stop().then(()=>{
+        html5QrcodeScanner.clear(); html5QrcodeScanner=null; document.getElementById('status').textContent='Scansione fermata';
+      });
+    });
+
+    document.getElementById('add-entry').addEventListener('click', ()=>{
+      const coupon = document.getElementById('coupon').value.trim();
+      addEntry(coupon,'','');
+    });
+
+    document.getElementById('export-csv').addEventListener('click', exportCsv);
+    document.getElementById('share-file').addEventListener('click', shareFile);
+    document.getElementById('clear-all').addEventListener('click', ()=>{
+      if(confirm('Eliminare tutte le voci?')){ entries.splice(0); saveEntries(); refreshTable(); }
+    });
+
+    refreshTable();
+  </script>
+</body>
+</html>
